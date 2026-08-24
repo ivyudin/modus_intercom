@@ -1,0 +1,34 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Домофон Модус",
+        "description": "Введите номер телефона, зарегистрированный в Модусе.",
+        "data": {
+          "phone_number": "Номер телефона"
+        }
+      },
+      "confirm": {
+        "title": "Подтверждение номера",
+        "description": "Введите код подтверждения flash-call.",
+        "data": {
+          "confirm_code": "Код подтверждения"
+        }
+      }
+    },
+    "error": {
+      "authorization_failed": "Не удалось запросить код подтверждения.",
+      "confirmation_failed": "Не удалось подтвердить код."
+    },
+    "abort": {
+      "already_configured": "Этот номер телефона уже настроен."
+    }
+  },
+  "entity": {
+    "button": {
+      "open_door": {
+        "name": "Открыть дверь"
+      }
+    }
+  }
+}

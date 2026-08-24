@@ -1,0 +1,34 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Modus Intercom",
+        "description": "Enter the phone number registered with Modus.",
+        "data": {
+          "phone_number": "Phone number"
+        }
+      },
+      "confirm": {
+        "title": "Confirm phone number",
+        "description": "Enter the flash-call confirmation code.",
+        "data": {
+          "confirm_code": "Confirmation code"
+        }
+      }
+    },
+    "error": {
+      "authorization_failed": "Unable to request a confirmation code.",
+      "confirmation_failed": "Unable to confirm the code."
+    },
+    "abort": {
+      "already_configured": "This phone number is already configured."
+    }
+  },
+  "entity": {
+    "button": {
+      "open_door": {
+        "name": "Open door"
+      }
+    }
+  }
+}
