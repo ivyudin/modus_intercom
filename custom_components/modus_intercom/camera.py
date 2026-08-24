@@ -46,6 +46,7 @@ class ModusCamera(Camera):
     _attr_translation_key = "camera"
 
     def __init__(self, entry_id: str, open_id: str, name: str, rtsp: str) -> None:
+        super().__init__()
         self._rtsp = rtsp
         self._attr_unique_id = f"{entry_id}_{open_id}_camera"
         self._attr_device_info = DeviceInfo(
