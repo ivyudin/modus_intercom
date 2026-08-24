@@ -29,6 +29,11 @@
       "open_door": {
         "name": "Open door"
       }
+    },
+    "camera": {
+      "camera": {
+        "name": "Camera"
+      }
     }
   }
 }

@@ -28,4 +28,4 @@ MODUS_HEADERS: Final = MappingProxyType(
     }
 )
 
-PLATFORMS: list[Platform] = [Platform.BUTTON]
+PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.CAMERA]

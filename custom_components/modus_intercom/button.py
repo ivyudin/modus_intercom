@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import ModusAPI
@@ -22,13 +22,16 @@ async def async_setup_entry(
     api: ModusAPI = hass.data[DOMAIN][entry.entry_id][API]
     entities: list[ButtonEntity] = []
 
-    for device in await api.get_devices():
-        device_id = device.get("device_id")
-        if not isinstance(device_id, str) or not device_id:
-            _LOGGER.warning("Modus device has no device_id")
+    for door in await api.get_doors():
+        open_id = door.get("open_id")
+        name = door.get("name")
+        if not isinstance(open_id, str) or not open_id:
+            _LOGGER.warning("Modus door has no open_id")
             continue
-        # TODO: Use the provider's device-name field when its response schema is known.
-        entities.append(ModusOpenDoorButton(api, entry.entry_id, device_id))
+        if not isinstance(name, str) or not name:
+            _LOGGER.warning("Modus door has no name")
+            continue
+        entities.append(ModusOpenDoorButton(api, entry.entry_id, open_id, name))
 
     async_add_entities(entities)
 
@@ -38,11 +41,17 @@ class ModusOpenDoorButton(ButtonEntity):
     _attr_icon = "mdi:lock-open"
     _attr_translation_key = "open_door"
 
-    def __init__(self, api: ModusAPI, entry_id: str, device_id: str) -> None:
+    def __init__(
+        self, api: ModusAPI, entry_id: str, open_id: str, name: str
+    ) -> None:
         self._api = api
-        self._device_id = device_id
-        self._attr_unique_id = f"{entry_id}_{device_id}_open_door"
+        self._open_id = open_id
+        self._attr_unique_id = f"{entry_id}_{open_id}_open_door"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, open_id)},
+            name=name,
+        )
 
     async def async_press(self) -> None:
-        if not await self._api.open_door(self._device_id):
-            _LOGGER.error("Failed to open Modus door %s", self._device_id)
+        if not await self._api.open_door(self._open_id):
+            _LOGGER.error("Failed to open Modus door")
