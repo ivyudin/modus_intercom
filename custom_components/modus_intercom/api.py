@@ -23,6 +23,7 @@ class ModusAPI:
         self.base_url = base_url.rstrip("/")
         self.device_id = device_id or str(uuid4())
         self.session_id = session_id
+        self.client_id: int | None = None
         self._session_invalid = False
         self._session: aiohttp.ClientSession | None = None
         self._closed = False
@@ -129,11 +130,14 @@ class ModusAPI:
                         response.status,
                     )
                     return False
-                cookie = response.cookies.get(SESSION_ID_COOKIE)
-                if cookie is None or not cookie.value:
-                    _LOGGER.error("Modus login response did not set a session cookie")
+                body = await response.json(content_type=None)
+                data = body.get("data") if isinstance(body, dict) else None
+                session_id = data.get("session_id") if isinstance(data, dict) else None
+                if not session_id:
+                    _LOGGER.error("Modus login response did not contain a session_id")
                     return False
-                self.session_id = cookie.value
+                self.session_id = session_id
+                self.client_id = data.get("id")
                 self._session_invalid = False
                 return True
         except (aiohttp.ClientError, asyncio.TimeoutError) as err:
@@ -144,10 +148,28 @@ class ModusAPI:
         response = await self._request(
             "GET", "/api/members/controls/devices", requires_session=True
         )
-        if not isinstance(response, list):
+        if not isinstance(response, dict):
             _LOGGER.error("Unexpected Modus devices response format")
             return []
-        return [device for device in response if isinstance(device, dict)]
+        data = response.get("data")
+        if not isinstance(data, list):
+            _LOGGER.error("Modus devices response has no data list")
+            return []
+        return [d for d in data if isinstance(d, dict)]
+
+    async def get_doors(self) -> list[dict[str, Any]]:
+        """Только домофоны (двери), с готовыми полями для сущностей HA."""
+        doors = []
+        for d in await self.get_devices():
+            if d.get("type") != "домофон":
+                continue
+            doors.append({
+                "open_id": d.get("description") or d.get("device_id"),
+                "name": d.get("name") or "Дверь",
+                "rtsp": d.get("link") or "",
+                "raw_device_id": d.get("device_id"),
+            })
+        return doors
 
     async def open_door(self, device_id: str) -> bool:
         response = await self._request(

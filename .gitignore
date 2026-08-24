@@ -4,3 +4,6 @@ __pycache__/
 *.log
 secrets.*
 .env
+
+test_*.py
+diag_*.py
