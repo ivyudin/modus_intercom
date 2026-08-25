@@ -8,6 +8,20 @@ from homeassistant.const import Platform
 DOMAIN: Final = "modus_intercom"
 BASE_URL: Final = "https://api.modus-omsk.ru"
 API: Final = "api"
+DOORS: Final = "doors"
+SIP_CLIENT: Final = "sip_client"
+SIP_TASK: Final = "sip_task"
+
+EVENT_INCOMING_CALL: Final = "modus_intercom_incoming_call"
+EVENT_CALL_ENDED: Final = "modus_intercom_call_ended"
+
+SIP_PORT: Final = 5060
+SIP_REGISTER_EXPIRES: Final = 3600
+SIP_CONNECT_TIMEOUT: Final = 10
+SIP_RESPONSE_TIMEOUT: Final = 10
+SIP_RECONNECT_DELAY: Final = 30
+SIP_CREDENTIAL_RETRY_INTERVAL: Final = 300
+CALL_STATE_TIMEOUT: Final = 120
 
 CONF_PHONE_NUMBER: Final = "phone_number"
 CONF_CONFIRM_CODE: Final = "confirm_code"
@@ -28,4 +42,8 @@ MODUS_HEADERS: Final = MappingProxyType(
     }
 )
 
-PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.CAMERA]
+PLATFORMS: list[Platform] = [
+    Platform.BUTTON,
+    Platform.CAMERA,
+    Platform.BINARY_SENSOR,
+]

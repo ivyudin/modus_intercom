@@ -30,6 +30,11 @@
         "name": "Открыть дверь"
       }
     },
+    "binary_sensor": {
+      "incoming_call": {
+        "name": "Входящий звонок"
+      }
+    },
     "camera": {
       "camera": {
         "name": "Камера"

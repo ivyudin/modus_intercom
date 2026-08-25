@@ -9,7 +9,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import ModusAPI
-from .const import API, DOMAIN
+from .const import API, DOMAIN, DOORS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -19,10 +19,11 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    api: ModusAPI = hass.data[DOMAIN][entry.entry_id][API]
+    runtime_data = hass.data[DOMAIN][entry.entry_id]
+    api: ModusAPI = runtime_data[API]
     entities: list[ButtonEntity] = []
 
-    for door in await api.get_doors():
+    for door in runtime_data.get(DOORS, []):
         open_id = door.get("open_id")
         name = door.get("name")
         if not isinstance(open_id, str) or not open_id:

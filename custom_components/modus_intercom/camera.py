@@ -8,8 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import ModusAPI
-from .const import API, DOMAIN
+from .const import DOMAIN, DOORS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -19,10 +18,9 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    api: ModusAPI = hass.data[DOMAIN][entry.entry_id][API]
     entities: list[Camera] = []
 
-    for door in await api.get_doors():
+    for door in hass.data[DOMAIN][entry.entry_id].get(DOORS, []):
         open_id = door.get("open_id")
         name = door.get("name")
         rtsp = door.get("rtsp")

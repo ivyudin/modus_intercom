@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import aiohttp
@@ -10,6 +11,23 @@ import aiohttp
 from .const import BASE_URL, MODUS_HEADERS, SESSION_ID_COOKIE
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _device_ip(raw_device_id: Any, rtsp: Any) -> str | None:
+    if isinstance(raw_device_id, str) and raw_device_id.strip():
+        return raw_device_id.strip()
+    if not isinstance(rtsp, str) or not rtsp:
+        return None
+    try:
+        parsed = urlsplit(rtsp)
+        host = parsed.hostname
+        if not host:
+            return None
+        if ":" in host:
+            host = f"[{host}]"
+        return f"{host}:{parsed.port}" if parsed.port is not None else host
+    except ValueError:
+        return None
 
 
 class ModusAPI:
@@ -160,15 +178,20 @@ class ModusAPI:
     async def get_doors(self) -> list[dict[str, Any]]:
         """Только домофоны (двери), с готовыми полями для сущностей HA."""
         doors = []
-        for d in await self.get_devices():
-            if d.get("type") != "домофон":
+        for device in await self.get_devices():
+            if device.get("type") != "домофон":
                 continue
-            doors.append({
-                "open_id": d.get("description") or d.get("device_id"),
-                "name": d.get("name") or "Дверь",
-                "rtsp": d.get("link") or "",
-                "raw_device_id": d.get("device_id"),
-            })
+            raw_device_id = device.get("device_id")
+            rtsp = device.get("link") or ""
+            doors.append(
+                {
+                    "open_id": device.get("description") or raw_device_id,
+                    "name": device.get("name") or "Дверь",
+                    "rtsp": rtsp,
+                    "raw_device_id": raw_device_id,
+                    "device_ip": _device_ip(raw_device_id, rtsp),
+                }
+            )
         return doors
 
     async def open_door(self, device_id: str) -> bool:

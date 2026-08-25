@@ -30,6 +30,11 @@
         "name": "Open door"
       }
     },
+    "binary_sensor": {
+      "incoming_call": {
+        "name": "Incoming call"
+      }
+    },
     "camera": {
       "camera": {
         "name": "Camera"
