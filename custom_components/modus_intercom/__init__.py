@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import entity_registry as er
 
 from .api import ModusAPI
@@ -16,6 +17,7 @@ from .const import (
     DOORS,
     EVENT_CALL_ENDED,
     EVENT_INCOMING_CALL,
+    PARAM_CLIENT_ID,
     PARAM_DEVICE_ID,
     PARAM_SESSION_ID,
     PLATFORMS,
@@ -32,17 +34,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     api = ModusAPI(
         session_id=entry.data.get(PARAM_SESSION_ID),
         device_id=entry.data.get(PARAM_DEVICE_ID),
+        client_id=entry.data.get(PARAM_CLIENT_ID),
     )
+    api.set_auth_failure_callback(_auth_failure_callback(hass, entry))
 
     if entry.data.get(PARAM_DEVICE_ID) != api.device_id:
         data = dict(entry.data)
         data[PARAM_DEVICE_ID] = api.device_id
         hass.config_entries.async_update_entry(entry, data=data)
 
+    if not api.session_valid:
+        await api.close()
+        raise ConfigEntryAuthFailed("Modus session_id is missing")
+
     runtime_data: dict[str, Any] = {API: api}
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime_data
     try:
         runtime_data[DOORS] = await api.get_doors()
+        if not api.session_valid:
+            raise ConfigEntryAuthFailed("Modus session expired")
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         task = entry.async_create_background_task(
             hass,
@@ -72,6 +82,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+def _auth_failure_callback(hass: HomeAssistant, entry: ConfigEntry):
+    """Невалидная сессия → HA сам поднимает reauth-флоу для этого entry."""
+
+    @callback
+    def _start_reauth() -> None:
+        entry.async_start_reauth(hass)
+
+    return _start_reauth
+
+
 async def _async_run_sip(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -83,6 +103,13 @@ async def _async_run_sip(
         credentials = _sip_credentials(profile_response)
         if credentials is not None:
             break
+        if not api.session_valid:
+            # Сессия протухла: молча ретраить бессмысленно, нужен перелогин.
+            _LOGGER.warning(
+                "Modus session expired; SIP client stopped until re-login"
+            )
+            entry.async_start_reauth(hass)
+            return
         _LOGGER.warning(
             "Modus SIP credentials are unavailable; retrying in %s seconds",
             SIP_CREDENTIAL_RETRY_INTERVAL,

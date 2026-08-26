@@ -14,6 +14,13 @@
         "data": {
           "confirm_code": "Confirmation code"
         }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to Modus again",
+        "description": "The Modus session has expired. A flash-call has been placed to {phone_number}: you do not need to answer it, the code is the last digits of the calling number.",
+        "data": {
+          "confirm_code": "Confirmation code"
+        }
       }
     },
     "error": {
@@ -21,7 +28,9 @@
       "confirmation_failed": "Unable to confirm the code."
     },
     "abort": {
-      "already_configured": "This phone number is already configured."
+      "already_configured": "This phone number is already configured.",
+      "reauth_successful": "Signed in again, the Modus session has been updated.",
+      "reauth_failed": "Unable to sign in again. Remove the integration and set it up from scratch."
     }
   },
   "entity": {

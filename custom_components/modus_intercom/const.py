@@ -28,8 +28,24 @@ CONF_CONFIRM_CODE: Final = "confirm_code"
 
 PARAM_SESSION_ID: Final = "session_id"
 PARAM_DEVICE_ID: Final = "device_id"
+PARAM_CLIENT_ID: Final = "client_id"
 
 SESSION_ID_COOKIE: Final = "session_id"
+
+# Конверт Модуса: {"code":0,"message":"ok","data":...}. Ненулевой code с этими
+# признаками означает протухшую сессию — эквивалент HTTP 401.
+AUTH_ERROR_CODES: Final = frozenset({401, 403})
+AUTH_ERROR_MARKERS: Final = (
+    "session",
+    "сесси",
+    "unauthorized",
+    "unauthenticated",
+    "не авториз",
+    "неавториз",
+    "войдите",
+    "token",
+    "токен",
+)
 
 MODUS_HEADERS: Final = MappingProxyType(
     {
