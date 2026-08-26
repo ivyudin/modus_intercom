@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import logging
 
+from haffmpeg.tools import IMAGE_JPEG
 from homeassistant.components.camera import Camera, CameraEntityFeature
+from homeassistant.components.ffmpeg import async_get_image
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -54,3 +56,17 @@ class ModusCamera(Camera):
 
     async def stream_source(self) -> str:
         return self._rtsp
+
+    async def async_camera_image(
+        self, width: int | None = None, height: int | None = None
+    ) -> bytes | None:
+        try:
+            return await async_get_image(
+                self.hass,
+                self._rtsp,
+                output_format=IMAGE_JPEG,
+                extra_cmd="-rtsp_transport tcp",
+            )
+        except (KeyError, OSError, RuntimeError, ValueError):
+            _LOGGER.warning("Unable to capture image from Modus camera")
+            return None
