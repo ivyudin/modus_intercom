@@ -1,0 +1,22 @@
+author:
+  homepage: https://github.com/vanyayudin26/modus_intercom
+  name: vanyayudin26
+description: Modus intercom integration for Home Assistant
+files:
+  - custom_components/modus_intercom/__init__.py
+  - custom_components/modus_intercom/api.py
+  - custom_components/modus_intercom/const.py
+  - custom_components/modus_intercom/config_flow.py
+  - custom_components/modus_intercom/button.py
+  - custom_components/modus_intercom/camera.py
+  - custom_components/modus_intercom/binary_sensor.py
+  - custom_components/modus_intercom/sip.py
+keywords:
+  - modus
+  - intercom
+  - homeassistant
+  - home-assistant
+  - custom-component
+  - python
+license: MIT License
+name: Modus Intercom
