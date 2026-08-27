@@ -1,8 +1,11 @@
 {
   "domain": "modus_intercom",
   "name": "Modus Intercom",
+  "codeowners": ["@vanyayudin26"],
   "config_flow": true,
   "dependencies": ["ffmpeg", "http"],
-  "iot_class": "local_polling",
-  "version": "0.1.0"
+  "documentation": "https://github.com/vanyayudin26/modus_intercom",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/vanyayudin26/modus_intercom/issues",
+  "version": "1.0.0"
 }

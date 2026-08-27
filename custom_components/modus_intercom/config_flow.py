@@ -151,4 +151,14 @@ class ModusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     def _normalize_phone(phone: str) -> str:
-        return f"+{re.sub(r'\D', '', phone)}"
+        """Привести телефон к +7XXXXXXXXXX (Россия).
+
+        Этот же вид уходит в request_login и становится unique_id, поэтому
+        «8 (999)…» и «+7 999…» обязаны схлопываться в одну запись.
+        """
+        digits = re.sub(r"\D", "", phone)
+        if len(digits) == 11 and digits[0] == "8":   # 8XXXXXXXXXX -> 7XXXXXXXXXX
+            digits = "7" + digits[1:]
+        elif len(digits) == 10:                       # XXXXXXXXXX (без кода) -> +7
+            digits = "7" + digits
+        return f"+{digits}"
