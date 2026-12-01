@@ -12,19 +12,39 @@ from uuid import uuid4
 
 from .const import (
     SIP_CONNECT_TIMEOUT,
+    SIP_KEEPALIVE_INTERVAL,
+    SIP_MAX_AUTH_ATTEMPTS,
+    SIP_MAX_CALL_DURATION,
     SIP_PORT,
     SIP_RECONNECT_DELAY,
     SIP_REGISTER_EXPIRES,
     SIP_RESPONSE_TIMEOUT,
+    SIP_UNREGISTER_TIMEOUT,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
 _DIGEST_PARAM_RE = re.compile(r'(\w+)\s*=\s*(?:"([^"]*)"|([^,\s]+))')
 _CONTACT_EXPIRES_RE = re.compile(r"(?:^|;)\s*expires\s*=\s*(\d+)", re.IGNORECASE)
+_ANGLE_URI_RE = re.compile(r"<([^>]+)>")
 _MAX_SIP_BODY_SIZE = 64 * 1024
+_KEEPALIVE_PING = b"\r\n\r\n"
+_HEADER_ALIASES = {
+    "via": "v",
+    "from": "f",
+    "to": "t",
+    "call-id": "i",
+    "content-length": "l",
+    "contact": "m",
+    "content-type": "c",
+}
+_CREDENTIALS_REJECTED_STATUSES = frozenset({403, 404})
 
 CallCallback = Callable[[str], Awaitable[None] | None]
+
+
+class SIPAuthenticationError(Exception):
+    """Registrar rejected the SIP credentials."""
 
 
 @dataclass
@@ -33,18 +53,14 @@ class _SIPMessage:
     headers: dict[str, list[str]]
     body: bytes
 
-    def first(self, name: str) -> str | None:
+    def all(self, name: str) -> list[str]:
         normalized_name = name.lower()
-        aliases = {
-            "via": "v",
-            "from": "f",
-            "to": "t",
-            "call-id": "i",
-            "content-length": "l",
-        }
-        values = self.headers.get(normalized_name) or self.headers.get(
-            aliases.get(normalized_name, "")
+        return self.headers.get(normalized_name) or self.headers.get(
+            _HEADER_ALIASES.get(normalized_name, ""), []
         )
+
+    def first(self, name: str) -> str | None:
+        values = self.all(name)
         return values[0] if values else None
 
 
@@ -53,6 +69,8 @@ class _ActiveCall:
     invite: _SIPMessage
     device_ip: str
     to_tag: str
+    deadline: float
+    answered: bool = False
     notified: bool = False
 
 
@@ -89,11 +107,16 @@ class ModusSIPClient:
         self._pending_register_cseq: int | None = None
         self._register_deadline = 0.0
         self._refresh_deadline = 0.0
+        self._keepalive_deadline = 0.0
         self._expires = SIP_REGISTER_EXPIRES
         self._registered = False
         self._auth: dict[str, str] | None = None
+        self._auth_attempts = 0
         self._nonce_count = 0
+        self._unregistering = False
+        self._unregister_done = asyncio.Event()
 
+        self._dialog_cseq = 0
         self._active_calls: dict[str, _ActiveCall] = {}
 
     @property
@@ -101,12 +124,18 @@ class ModusSIPClient:
         return self._registered
 
     async def async_run(self) -> None:
+        """Run until stopped; raises SIPAuthenticationError on rejected credentials."""
         while not self._stop_event.is_set():
             try:
                 await self._connect_and_run()
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, SIPAuthenticationError):
                 raise
-            except (EOFError, ConnectionError, asyncio.IncompleteReadError) as err:
+            except (
+                EOFError,
+                ConnectionError,
+                TimeoutError,
+                asyncio.IncompleteReadError,
+            ) as err:
                 if not self._stop_event.is_set():
                     _LOGGER.warning("Modus SIP connection ended: %s", err)
             except Exception:
@@ -129,45 +158,81 @@ class ModusSIPClient:
 
     async def async_stop(self) -> None:
         self._stop_event.set()
-        await self._close_connection()
         await self._end_all_calls()
+        await self._unregister()
+        await self._close_connection()
 
     async def _connect_and_run(self) -> None:
-        self._reader, self._writer = await asyncio.wait_for(
+        reader, writer = await asyncio.wait_for(
             asyncio.open_connection(self._sip_ip, self._port),
             timeout=SIP_CONNECT_TIMEOUT,
         )
-        sockname = self._writer.get_extra_info("sockname")
+        self._reader, self._writer = reader, writer
+        sockname = writer.get_extra_info("sockname")
         if sockname:
             self._local_host = str(sockname[0])
             self._local_port = int(sockname[1])
 
         self._registered = False
         self._auth = None
+        self._auth_attempts = 0
         self._nonce_count = 0
         await self._send_register()
 
-        while not self._stop_event.is_set():
-            timeout = self._next_timeout()
-            try:
-                message = await asyncio.wait_for(
-                    self._read_message(), timeout=timeout
-                )
-            except asyncio.TimeoutError:
-                if self._pending_register_cseq is not None:
-                    raise TimeoutError("SIP REGISTER response timed out")
-                await self._send_register()
-                continue
+        # Reading and timers run separately: cancelling a read on timeout
+        # could drop a half-read message and break TCP framing.
+        tasks = (
+            asyncio.create_task(self._read_loop()),
+            asyncio.create_task(self._timer_loop()),
+        )
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        for task in done:
+            task.result()
+
+    async def _read_loop(self) -> None:
+        while True:
+            message = await self._read_message()
             await self._handle_message(message)
 
+    async def _timer_loop(self) -> None:
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(self._next_timeout())
+            if self._stop_event.is_set():
+                continue
+            now = loop.time()
+            if self._pending_register_cseq is not None:
+                if now >= self._register_deadline:
+                    raise TimeoutError("SIP REGISTER response timed out")
+            elif now >= self._refresh_deadline:
+                await self._send_register()
+            for call_id, call in list(self._active_calls.items()):
+                if now >= call.deadline:
+                    _LOGGER.info(
+                        "Modus call from %s exceeded %s seconds; ending it",
+                        call.device_ip or "unknown device",
+                        SIP_MAX_CALL_DURATION,
+                    )
+                    await self._end_call(call_id)
+            if now >= self._keepalive_deadline:
+                await self._send_raw(_KEEPALIVE_PING)
+
     def _next_timeout(self) -> float:
-        loop_time = asyncio.get_running_loop().time()
-        deadline = (
+        if self._stop_event.is_set():
+            return SIP_KEEPALIVE_INTERVAL
+        deadlines = [
             self._register_deadline
             if self._pending_register_cseq is not None
-            else self._refresh_deadline
-        )
-        return max(0.1, deadline - loop_time)
+            else self._refresh_deadline,
+            self._keepalive_deadline,
+            *(call.deadline for call in self._active_calls.values()),
+        ]
+        return max(0.1, min(deadlines) - asyncio.get_running_loop().time())
 
     async def _handle_message(self, message: _SIPMessage) -> None:
         if message.start_line.startswith("SIP/2.0"):
@@ -181,8 +246,7 @@ class ModusSIPClient:
         elif method == "ACK":
             return
         elif method == "BYE":
-            await self._send_response(message, 200, "OK")
-            await self._finish_call(message.first("call-id"))
+            await self._handle_bye(message)
         elif method == "CANCEL":
             await self._handle_cancel(message)
         elif method == "OPTIONS":
@@ -210,32 +274,22 @@ class ModusSIPClient:
         if status < 200:
             return
         if status in (401, 407):
-            challenge_name = (
-                "www-authenticate" if status == 401 else "proxy-authenticate"
-            )
-            challenge = message.first(challenge_name)
-            if not challenge:
-                raise RuntimeError("SIP authentication challenge is missing")
-            auth = self._parse_digest(challenge)
-            if not auth.get("realm") or not auth.get("nonce"):
-                raise RuntimeError("SIP authentication challenge is incomplete")
-            algorithm = auth.get("algorithm", "MD5").upper()
-            if algorithm != "MD5":
-                raise RuntimeError(f"Unsupported SIP digest algorithm {algorithm}")
-            qop_values = {
-                value.strip().lower()
-                for value in auth.get("qop", "").split(",")
-                if value.strip()
-            }
-            if qop_values and "auth" not in qop_values:
-                raise RuntimeError("SIP digest challenge does not support qop=auth")
-            if self._auth is None or self._auth.get("nonce") != auth["nonce"]:
-                self._nonce_count = 0
-            auth["header"] = (
-                "Authorization" if status == 401 else "Proxy-Authorization"
-            )
-            self._auth = auth
+            self._auth_attempts += 1
+            if self._auth_attempts >= SIP_MAX_AUTH_ATTEMPTS:
+                if self._unregistering:
+                    self._complete_unregister()
+                    return
+                raise SIPAuthenticationError(
+                    f"SIP registrar rejected credentials after "
+                    f"{self._auth_attempts} attempts (status {status})"
+                )
+            self._apply_auth_challenge(message, status)
             await self._send_register()
+            return
+
+        self._auth_attempts = 0
+        if self._unregistering:
+            self._complete_unregister()
             return
         if status == 423:
             min_expires = message.first("min-expires")
@@ -259,24 +313,51 @@ class ModusSIPClient:
                 max(1, self._expires // 2),
             )
             return
+        if status in _CREDENTIALS_REJECTED_STATUSES:
+            raise SIPAuthenticationError(
+                f"SIP registrar rejected credentials (status {status})"
+            )
         raise RuntimeError(f"SIP registration failed with status {status}")
+
+    def _apply_auth_challenge(self, message: _SIPMessage, status: int) -> None:
+        challenge_name = "www-authenticate" if status == 401 else "proxy-authenticate"
+        challenge = message.first(challenge_name)
+        if not challenge:
+            raise RuntimeError("SIP authentication challenge is missing")
+        auth = self._parse_digest(challenge)
+        if not auth.get("realm") or not auth.get("nonce"):
+            raise RuntimeError("SIP authentication challenge is incomplete")
+        algorithm = auth.get("algorithm", "MD5").upper()
+        if algorithm != "MD5":
+            raise RuntimeError(f"Unsupported SIP digest algorithm {algorithm}")
+        qop_values = {
+            value.strip().lower()
+            for value in auth.get("qop", "").split(",")
+            if value.strip()
+        }
+        if qop_values and "auth" not in qop_values:
+            raise RuntimeError("SIP digest challenge does not support qop=auth")
+        if self._auth is None or self._auth.get("nonce") != auth["nonce"]:
+            self._nonce_count = 0
+        auth["header"] = "Authorization" if status == 401 else "Proxy-Authorization"
+        self._auth = auth
 
     async def _handle_invite(self, message: _SIPMessage) -> None:
         call_id = message.first("call-id")
         call = self._active_calls.get(call_id or "")
         is_new = call is None
         if call is None:
-            device_ip = normalize_device_ip(message.first("x-device-ip"))
             call = _ActiveCall(
                 invite=message,
-                device_ip=device_ip,
+                device_ip=normalize_device_ip(message.first("x-device-ip")),
                 to_tag=token_hex(8),
+                deadline=asyncio.get_running_loop().time() + SIP_MAX_CALL_DURATION,
             )
             if call_id:
                 self._active_calls[call_id] = call
+            await self._send_response(message, 100, "Trying")
+            await self._send_response(message, 180, "Ringing", to_tag=call.to_tag)
 
-        await self._send_response(message, 100, "Trying")
-        await self._send_response(message, 180, "Ringing", to_tag=call.to_tag)
         await self._send_response(
             message,
             200,
@@ -287,8 +368,9 @@ class ModusSIPClient:
                 "Allow: INVITE, ACK, CANCEL, BYE, OPTIONS",
                 "Content-Type: application/sdp",
             ],
-            body=self._inactive_sdp(),
+            body=self._no_media_sdp(message.body),
         )
+        call.answered = True
 
         if not call_id:
             _LOGGER.warning("Incoming Modus SIP INVITE has no Call-ID")
@@ -299,6 +381,20 @@ class ModusSIPClient:
             await self._invoke_callback(self._on_incoming_call, call.device_ip)
             _LOGGER.info("Incoming Modus call from %s", call.device_ip)
 
+    async def _handle_bye(self, message: _SIPMessage) -> None:
+        call_id = message.first("call-id")
+        call = self._active_calls.get(call_id or "")
+        if call is None:
+            await self._send_response(
+                message,
+                481,
+                "Call/Transaction Does Not Exist",
+                to_tag=self._request_to_tag(message),
+            )
+            return
+        await self._send_response(message, 200, "OK")
+        await self._finish_call(call_id)
+
     async def _handle_cancel(self, message: _SIPMessage) -> None:
         call_id = message.first("call-id")
         call = self._active_calls.get(call_id or "")
@@ -308,13 +404,31 @@ class ModusSIPClient:
             "OK",
             to_tag=call.to_tag if call is not None else self._request_to_tag(message),
         )
-        if call is not None:
-            await self._send_response(
-                call.invite,
-                487,
-                "Request Terminated",
-                to_tag=call.to_tag,
-            )
+        if call is None or call_id is None:
+            return
+        if call.answered:
+            # A final response was already sent, so 487 is not allowed:
+            # the established dialog has to be closed with BYE instead.
+            await self._end_call(call_id)
+            return
+        await self._send_response(
+            call.invite, 487, "Request Terminated", to_tag=call.to_tag
+        )
+        await self._finish_call(call_id)
+
+    async def _end_call(self, call_id: str) -> None:
+        call = self._active_calls.get(call_id)
+        if call is None:
+            return
+        try:
+            if call.answered:
+                await self._send_bye(call)
+            else:
+                await self._send_response(
+                    call.invite, 603, "Decline", to_tag=call.to_tag
+                )
+        except ConnectionError as err:
+            _LOGGER.debug("Could not end Modus SIP call cleanly: %s", err)
         await self._finish_call(call_id)
 
     async def _finish_call(self, call_id: str | None) -> None:
@@ -325,15 +439,58 @@ class ModusSIPClient:
             await self._invoke_callback(self._on_call_ended, call.device_ip)
 
     async def _end_all_calls(self) -> None:
-        calls = list(self._active_calls.values())
-        self._active_calls.clear()
-        for call in calls:
-            if call.notified:
-                await self._invoke_callback(self._on_call_ended, call.device_ip)
+        for call_id in list(self._active_calls):
+            await self._end_call(call_id)
+
+    async def _send_bye(self, call: _ActiveCall) -> None:
+        invite = call.invite
+        self._dialog_cseq += 1
+        target = self._uri_from_header(invite.first("contact")) or self._server_uri()
+        local_identity = invite.first("to") or ""
+        if ";tag=" not in local_identity.lower():
+            local_identity = f"{local_identity};tag={call.to_tag}"
+        headers = [
+            (
+                "Via: SIP/2.0/TCP "
+                f"{self._format_host(self._local_host)}:{self._local_port};"
+                f"branch=z9hG4bK{token_hex(12)};rport"
+            ),
+            "Max-Forwards: 70",
+            f"From: {local_identity}",
+            f"To: {invite.first('from') or ''}",
+            f"Call-ID: {invite.first('call-id') or ''}",
+            f"CSeq: {self._dialog_cseq} BYE",
+            *(f"Route: {route}" for route in invite.all("record-route")),
+            "User-Agent: Modus Intercom Home Assistant",
+        ]
+        await self._send(f"BYE {target} SIP/2.0", headers)
+
+    async def _unregister(self) -> None:
+        writer = self._writer
+        if not self._registered or writer is None or writer.is_closing():
+            return
+        self._unregistering = True
+        self._unregister_done.clear()
+        self._auth_attempts = 0
+        try:
+            await self._send_register()
+            await asyncio.wait_for(
+                self._unregister_done.wait(), timeout=SIP_UNREGISTER_TIMEOUT
+            )
+        except (ConnectionError, asyncio.TimeoutError) as err:
+            _LOGGER.debug("Modus SIP unregister did not complete: %s", err)
+        finally:
+            self._unregistering = False
+
+    def _complete_unregister(self) -> None:
+        self._pending_register_cseq = None
+        self._registered = False
+        self._unregister_done.set()
 
     async def _send_register(self) -> None:
         self._register_cseq += 1
         cseq = self._register_cseq
+        expires = 0 if self._unregistering else self._expires
         request_uri = self._server_uri()
         identity = f"sip:{self._sip_login}@{self._format_host(self._sip_ip)}"
         headers = [
@@ -347,8 +504,8 @@ class ModusSIPClient:
             f"To: <{identity}>",
             f"Call-ID: {self._register_call_id}",
             f"CSeq: {cseq} REGISTER",
-            f"Contact: <{self._contact_uri()}>;expires={self._expires}",
-            f"Expires: {self._expires}",
+            f"Contact: <{self._contact_uri()}>;expires={expires}",
+            f"Expires: {expires}",
             "Supported: path, outbound",
             "User-Agent: Modus Intercom Home Assistant",
         ]
@@ -357,11 +514,11 @@ class ModusSIPClient:
             headers.append(
                 f"{header_name}: {self._digest_authorization('REGISTER', request_uri)}"
             )
-        await self._send(f"REGISTER {request_uri} SIP/2.0", headers)
         self._pending_register_cseq = cseq
         self._register_deadline = (
             asyncio.get_running_loop().time() + SIP_RESPONSE_TIMEOUT
         )
+        await self._send(f"REGISTER {request_uri} SIP/2.0", headers)
 
     async def _send_response(
         self,
@@ -373,9 +530,7 @@ class ModusSIPClient:
         extra_headers: list[str] | None = None,
         body: bytes = b"",
     ) -> None:
-        headers: list[str] = []
-        for via in request.headers.get("via", []) or request.headers.get("v", []):
-            headers.append(f"Via: {via}")
+        headers = [f"Via: {via}" for via in request.all("via")]
         for name in ("from", "to", "call-id", "cseq"):
             value = request.first(name)
             if value is None:
@@ -391,28 +546,35 @@ class ModusSIPClient:
     async def _send(
         self, start_line: str, headers: list[str], body: bytes = b""
     ) -> None:
-        writer = self._writer
-        if writer is None or writer.is_closing():
-            raise ConnectionError("SIP connection is not open")
         packet = (
             start_line
             + "\r\n"
             + "\r\n".join(headers)
             + f"\r\nContent-Length: {len(body)}\r\n\r\n"
         ).encode() + body
+        await self._send_raw(packet)
+
+    async def _send_raw(self, packet: bytes) -> None:
+        writer = self._writer
+        if writer is None or writer.is_closing():
+            raise ConnectionError("SIP connection is not open")
         async with self._write_lock:
             writer.write(packet)
             await writer.drain()
+        self._keepalive_deadline = (
+            asyncio.get_running_loop().time() + SIP_KEEPALIVE_INTERVAL
+        )
 
     async def _read_message(self) -> _SIPMessage:
         reader = self._reader
         if reader is None:
             raise ConnectionError("SIP connection is not open")
 
+        # Leading CRLFs are keepalive pongs (RFC 5626) and are skipped.
         while True:
             raw_headers = await reader.readuntil(b"\r\n\r\n")
             raw_headers = raw_headers.lstrip(b"\r\n")
-            if raw_headers != b"\r\n\r\n" and raw_headers:
+            if raw_headers:
                 break
 
         lines = raw_headers[:-4].decode(errors="replace").split("\r\n")
@@ -487,17 +649,39 @@ class ModusSIPClient:
             return max(1, int(match.group(1)))
         return self._expires
 
-    def _inactive_sdp(self) -> bytes:
+    def _no_media_sdp(self, offer: bytes) -> bytes:
+        """Answer the offered codecs on the discard port 9 with a=inactive."""
+        sections: list[tuple[list[str], list[str]]] = []
+        for raw_line in offer.decode(errors="replace").splitlines():
+            line = raw_line.strip()
+            if line.startswith("m="):
+                sections.append((line[2:].split(), []))
+            elif sections and line.startswith(("a=rtpmap:", "a=fmtp:")):
+                sections[-1][1].append(line)
+        if not any(len(parts) >= 4 and parts[0] == "audio" for parts, _ in sections):
+            sections = [(["audio", "9", "RTP/AVP", "8"], ["a=rtpmap:8 PCMA/8000"])]
+
         address_type = "IP6" if ":" in self._local_host else "IP4"
-        return (
-            "v=0\r\n"
-            f"o=modus 0 0 IN {address_type} {self._local_host}\r\n"
-            "s=Modus Intercom\r\n"
-            f"c=IN {address_type} {self._local_host}\r\n"
-            "t=0 0\r\n"
-            "m=audio 0 RTP/AVP 0\r\n"
-            "a=inactive\r\n"
-        ).encode()
+        lines = [
+            "v=0",
+            f"o=modus 0 0 IN {address_type} {self._local_host}",
+            "s=Modus Intercom",
+            f"c=IN {address_type} {self._local_host}",
+            "t=0 0",
+        ]
+        audio_answered = False
+        for parts, attributes in sections:
+            if len(parts) < 4:
+                continue
+            media, _, proto, *formats = parts
+            if media == "audio" and not audio_answered:
+                audio_answered = True
+                lines.append(f"m=audio 9 {proto} {' '.join(formats)}")
+                lines.extend(attributes)
+                lines.append("a=inactive")
+            else:
+                lines.append(f"m={media} 0 {proto} {' '.join(formats)}")
+        return ("\r\n".join(lines) + "\r\n").encode()
 
     def _server_uri(self) -> str:
         return f"sip:{self._format_host(self._sip_ip)}"
@@ -554,6 +738,14 @@ class ModusSIPClient:
         to_header = message.first("to") or ""
         match = re.search(r";\s*tag=([^;\s>]+)", to_header, re.IGNORECASE)
         return match.group(1) if match else token_hex(8)
+
+    @staticmethod
+    def _uri_from_header(value: str | None) -> str | None:
+        if not value:
+            return None
+        match = _ANGLE_URI_RE.search(value)
+        uri = match.group(1) if match else value.split(";", 1)[0]
+        return uri.strip() or None
 
     @staticmethod
     def _md5(value: str) -> str:
