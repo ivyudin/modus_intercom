@@ -20,6 +20,18 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
+class ModusError(Exception):
+    """Base error of the Modus API client."""
+
+
+class ModusConnectionError(ModusError):
+    """Network failure, timeout, unexpected HTTP status or malformed body."""
+
+
+class ModusAuthError(ModusError):
+    """Session is missing or rejected by Modus; re-login is required."""
+
+
 def _device_ip(raw_device_id: Any, rtsp: Any) -> str | None:
     if isinstance(raw_device_id, str) and raw_device_id.strip():
         return raw_device_id.strip()
@@ -127,10 +139,10 @@ class ModusAPI:
         *,
         payload: dict[str, Any] | None = None,
         requires_session: bool = False,
-    ) -> Any | None:
+    ) -> Any:
         if requires_session and not self.session_valid:
             self._notify_auth_failure("no session_id")
-            return None
+            raise ModusAuthError("Modus session_id is missing")
 
         try:
             session = await self._ensure_session()
@@ -142,35 +154,34 @@ class ModusAPI:
             ) as response:
                 if response.status == 401:
                     self._mark_session_invalid(f"HTTP 401 on {path}")
-                    return None
+                    raise ModusAuthError(f"HTTP 401 on {path}")
                 if not 200 <= response.status < 300:
-                    _LOGGER.error(
-                        "Modus request failed: %s %s returned HTTP %s",
-                        method,
-                        path,
-                        response.status,
+                    raise ModusConnectionError(
+                        f"{method} {path} returned HTTP {response.status}"
                     )
-                    return None
                 body = await response.json(content_type=None)
-        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
-            _LOGGER.error("Modus request failed: %s %s: %s", method, path, err)
-            return None
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as err:
+            raise ModusConnectionError(f"{method} {path} failed: {err}") from err
 
         if requires_session and self._is_auth_error(body):
             self._mark_session_invalid(f"envelope auth error on {path}")
-            return None
+            raise ModusAuthError(f"Envelope auth error on {path}")
         return body
 
     async def request_login(self, phone: str) -> str | None:
-        response = await self._request(
-            "POST",
-            "/api/members/request_login",
-            payload={
-                "phone": phone,
-                "new_push_token": "",
-                "type": "flash_call",
-            },
-        )
+        try:
+            response = await self._request(
+                "POST",
+                "/api/members/request_login",
+                payload={
+                    "phone": phone,
+                    "new_push_token": "",
+                    "type": "flash_call",
+                },
+            )
+        except ModusError as err:
+            _LOGGER.error("Modus login code request failed: %s", err)
+            return None
         if not isinstance(response, dict):
             return None
         data = response.get("data")
@@ -199,11 +210,10 @@ class ModusAPI:
                     return False
                 body = await response.json(content_type=None)
                 data = body.get("data") if isinstance(body, dict) else None
-                session_id = data.get("session_id") if isinstance(data, dict) else None
-                if not session_id:
+                if not isinstance(data, dict) or not data.get("session_id"):
                     _LOGGER.error("Modus login response did not contain a session_id")
                     return False
-                self.session_id = session_id
+                self.session_id = data["session_id"]
                 self.client_id = data.get("id")
                 self._session_invalid = False
                 self._auth_failure_logged = False
@@ -216,16 +226,9 @@ class ModusAPI:
         response = await self._request(
             "GET", "/api/members/controls/devices", requires_session=True
         )
-        if response is None:
-            # Причина уже залогирована в _request (в т.ч. невалидная сессия).
-            return []
-        if not isinstance(response, dict):
-            _LOGGER.error("Unexpected Modus devices response format")
-            return []
-        data = response.get("data")
+        data = response.get("data") if isinstance(response, dict) else None
         if not isinstance(data, list):
-            _LOGGER.error("Modus devices response has no data list")
-            return []
+            raise ModusConnectionError("Modus devices response has no data list")
         return [d for d in data if isinstance(d, dict)]
 
     async def get_doors(self) -> list[dict[str, Any]]:
@@ -254,10 +257,22 @@ class ModusAPI:
             payload={"device_id": device_id},
             requires_session=True,
         )
-        return response is not None
+        if not isinstance(response, dict):
+            return False
+        code = response.get("code")
+        if code not in (0, None):
+            _LOGGER.error(
+                "Modus refused to open the door: code=%s message=%s",
+                code,
+                response.get("message"),
+            )
+            return False
+        return True
 
-    async def get_me(self) -> dict[str, Any] | None:
+    async def get_me(self) -> dict[str, Any]:
         response = await self._request(
             "GET", "/api/members/me", requires_session=True
         )
-        return response if isinstance(response, dict) else None
+        if not isinstance(response, dict):
+            raise ModusConnectionError("Modus profile response is not an object")
+        return response

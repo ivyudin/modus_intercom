@@ -17,7 +17,11 @@
       },
       "reauth_confirm": {
         "title": "Sign in to Modus again",
-        "description": "The Modus session has expired. A flash-call has been placed to {phone_number}: you do not need to answer it, the code is the last digits of the calling number.",
+        "description": "The Modus session has expired. Press Submit when your phone {phone_number} is at hand: a flash-call will be placed to it, and the code is valid for about a minute."
+      },
+      "reauth_code": {
+        "title": "Sign in to Modus again",
+        "description": "A flash-call has been placed to {phone_number}: you do not need to answer it, the code is the last digits of the calling number.",
         "data": {
           "confirm_code": "Confirmation code"
         }

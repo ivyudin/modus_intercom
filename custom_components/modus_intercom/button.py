@@ -5,10 +5,11 @@ import logging
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import ModusAPI
+from .api import ModusAPI, ModusAuthError, ModusError
 from .const import API, DOMAIN, DOORS
 
 _LOGGER = logging.getLogger(__name__)
@@ -54,5 +55,13 @@ class ModusOpenDoorButton(ButtonEntity):
         )
 
     async def async_press(self) -> None:
-        if not await self._api.open_door(self._open_id):
-            _LOGGER.error("Failed to open Modus door")
+        try:
+            opened = await self._api.open_door(self._open_id)
+        except ModusAuthError as err:
+            raise HomeAssistantError(
+                "Modus session expired; re-login is required"
+            ) from err
+        except ModusError as err:
+            raise HomeAssistantError(f"Could not open Modus door: {err}") from err
+        if not opened:
+            raise HomeAssistantError("Modus refused to open the door")

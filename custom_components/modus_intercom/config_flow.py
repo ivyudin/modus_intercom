@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
+from homeassistant.core import callback
+
+if TYPE_CHECKING:
+    # HA 2026.11+ aliases voluptuous to probatio at runtime; older HA has
+    # only voluptuous, so the runtime import must stay voluptuous.
+    import probatio as vol
+else:
+    import voluptuous as vol
 
 from .api import ModusAPI
 from .const import (
@@ -109,9 +116,32 @@ class ModusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="reauth_failed")
 
         errors: dict[str, str] = {}
+        # Flash-call только по нажатию: флоу создаётся в момент протухания
+        # сессии, а код живёт 60 с — пользователь может быть не у телефона.
+        if user_input is not None:
+            self._request_code_token = await self._api.request_login(
+                self._phone_number
+            )
+            if self._request_code_token is not None:
+                return await self.async_step_reauth_code()
+            errors["base"] = "authorization_failed"
 
-        # Тот же flash-call, что и в обычном флоу.
-        if user_input is not None and self._request_code_token is not None:
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({}),
+            description_placeholders={"phone_number": self._phone_number},
+            errors=errors,
+        )
+
+    async def async_step_reauth_code(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        if self._reauth_entry is None or self._phone_number is None:
+            return self.async_abort(reason="reauth_failed")
+        if self._request_code_token is None:
+            return await self.async_step_reauth_confirm()
+
+        if user_input is not None:
             if await self._api.login(
                 user_input[CONF_CONFIRM_CODE], self._request_code_token
             ):
@@ -128,26 +158,27 @@ class ModusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     data=data,
                     reason="reauth_successful",
                 )
-            errors["base"] = "confirmation_failed"
+            # Новый код — только через новый flash-call по кнопке.
             self._request_code_token = None
-
-        if self._request_code_token is None:
-            self._request_code_token = await self._api.request_login(
-                self._phone_number
+            return self.async_show_form(
+                step_id="reauth_confirm",
+                data_schema=vol.Schema({}),
+                description_placeholders={"phone_number": self._phone_number},
+                errors={"base": "confirmation_failed"},
             )
-            if self._request_code_token is None:
-                errors["base"] = "authorization_failed"
 
         return self.async_show_form(
-            step_id="reauth_confirm",
+            step_id="reauth_code",
             data_schema=vol.Schema({vol.Required(CONF_CONFIRM_CODE): str}),
             description_placeholders={"phone_number": self._phone_number},
-            errors=errors,
         )
 
-    async def async_remove(self) -> None:
+    @callback
+    def async_remove(self) -> None:
         """Флоу прерван/завершён — не оставляем висеть aiohttp-сессию."""
-        await self._api.close()
+        self.hass.async_create_background_task(
+            self._api.close(), f"{DOMAIN}_config_flow_close"
+        )
 
     @staticmethod
     def _normalize_phone(phone: str) -> str:

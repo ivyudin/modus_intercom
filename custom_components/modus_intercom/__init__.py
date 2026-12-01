@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
 
-from .api import ModusAPI
+from .api import ModusAPI, ModusAuthError, ModusConnectionError
 from .const import (
     API,
     DOMAIN,
@@ -25,7 +26,7 @@ from .const import (
     SIP_CREDENTIAL_RETRY_INTERVAL,
     SIP_TASK,
 )
-from .sip import ModusSIPClient, normalize_device_ip
+from .sip import ModusSIPClient, SIPAuthenticationError, normalize_device_ip
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -47,12 +48,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await api.close()
         raise ConfigEntryAuthFailed("Modus session_id is missing")
 
-    runtime_data: dict[str, Any] = {API: api}
+    try:
+        doors = await api.get_doors()
+    except ModusAuthError as err:
+        await api.close()
+        raise ConfigEntryAuthFailed("Modus session expired") from err
+    except ModusConnectionError as err:
+        await api.close()
+        raise ConfigEntryNotReady(f"Could not load Modus doors: {err}") from err
+
+    runtime_data: dict[str, Any] = {API: api, DOORS: doors}
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime_data
     try:
-        runtime_data[DOORS] = await api.get_doors()
-        if not api.session_valid:
-            raise ConfigEntryAuthFailed("Modus session expired")
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         task = entry.async_create_background_task(
             hass,
@@ -82,14 +89,43 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-def _auth_failure_callback(hass: HomeAssistant, entry: ConfigEntry):
+def _auth_failure_callback(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> Callable[[], None]:
     """Невалидная сессия → HA сам поднимает reauth-флоу для этого entry."""
 
     @callback
     def _start_reauth() -> None:
-        entry.async_start_reauth(hass)
+        # Во время setup reauth поднимет сам HA из ConfigEntryAuthFailed.
+        if entry.state is ConfigEntryState.LOADED:
+            entry.async_start_reauth(hass)
 
     return _start_reauth
+
+
+async def _async_get_sip_credentials(
+    api: ModusAPI,
+) -> tuple[str, str, str] | None:
+    """SIP-креды из профиля; None — сессия протухла (reauth уже поднят)."""
+    while True:
+        try:
+            credentials = _sip_credentials(await api.get_me())
+        except ModusAuthError:
+            return None
+        except ModusConnectionError as err:
+            _LOGGER.warning(
+                "Could not load Modus profile (%s); retrying in %s seconds",
+                err,
+                SIP_CREDENTIAL_RETRY_INTERVAL,
+            )
+        else:
+            if credentials is not None:
+                return credentials
+            _LOGGER.warning(
+                "Modus SIP credentials are unavailable; retrying in %s seconds",
+                SIP_CREDENTIAL_RETRY_INTERVAL,
+            )
+        await asyncio.sleep(SIP_CREDENTIAL_RETRY_INTERVAL)
 
 
 async def _async_run_sip(
@@ -98,25 +134,6 @@ async def _async_run_sip(
     api: ModusAPI,
     runtime_data: dict[str, Any],
 ) -> None:
-    while True:
-        profile_response = await api.get_me()
-        credentials = _sip_credentials(profile_response)
-        if credentials is not None:
-            break
-        if not api.session_valid:
-            # Сессия протухла: молча ретраить бессмысленно, нужен перелогин.
-            _LOGGER.warning(
-                "Modus session expired; SIP client stopped until re-login"
-            )
-            entry.async_start_reauth(hass)
-            return
-        _LOGGER.warning(
-            "Modus SIP credentials are unavailable; retrying in %s seconds",
-            SIP_CREDENTIAL_RETRY_INTERVAL,
-        )
-        await asyncio.sleep(SIP_CREDENTIAL_RETRY_INTERVAL)
-
-    sip_ip, sip_login, sip_password = credentials
     doors = runtime_data.get(DOORS, [])
 
     @callback
@@ -133,20 +150,43 @@ async def _async_run_sip(
             _call_event_data(hass, entry, doors, device_ip),
         )
 
-    client = ModusSIPClient(
-        sip_ip,
-        sip_login,
-        sip_password,
-        on_incoming_call=on_incoming_call,
-        on_call_ended=on_call_ended,
-    )
-    runtime_data[SIP_CLIENT] = client
-    try:
-        await client.async_run()
-    finally:
-        await client.async_stop()
-        if runtime_data.get(SIP_CLIENT) is client:
-            runtime_data.pop(SIP_CLIENT, None)
+    rejected: tuple[str, str, str] | None = None
+    while True:
+        credentials = await _async_get_sip_credentials(api)
+        if credentials is None:
+            _LOGGER.warning(
+                "Modus session expired; SIP client stopped until re-login"
+            )
+            return
+        if credentials == rejected:
+            _LOGGER.warning(
+                "Modus profile still returns rejected SIP credentials; "
+                "retrying in %s seconds",
+                SIP_CREDENTIAL_RETRY_INTERVAL,
+            )
+            await asyncio.sleep(SIP_CREDENTIAL_RETRY_INTERVAL)
+            rejected = None
+            continue
+
+        sip_ip, sip_login, sip_password = credentials
+        client = ModusSIPClient(
+            sip_ip,
+            sip_login,
+            sip_password,
+            on_incoming_call=on_incoming_call,
+            on_call_ended=on_call_ended,
+        )
+        runtime_data[SIP_CLIENT] = client
+        try:
+            await client.async_run()
+            return
+        except SIPAuthenticationError as err:
+            _LOGGER.warning("%s; reloading SIP credentials from Modus profile", err)
+            rejected = credentials
+        finally:
+            await client.async_stop()
+            if runtime_data.get(SIP_CLIENT) is client:
+                runtime_data.pop(SIP_CLIENT, None)
 
 
 async def _async_stop_sip(runtime_data: dict[str, Any]) -> None:
@@ -171,11 +211,7 @@ async def _async_stop_sip(runtime_data: dict[str, Any]) -> None:
     runtime_data.pop(SIP_TASK, None)
 
 
-def _sip_credentials(
-    response: dict[str, Any] | None,
-) -> tuple[str, str, str] | None:
-    if not isinstance(response, dict):
-        return None
+def _sip_credentials(response: dict[str, Any]) -> tuple[str, str, str] | None:
     nested_data = response.get("data")
     profile = nested_data if isinstance(nested_data, dict) else response
     values = (
@@ -200,7 +236,7 @@ def _call_event_data(
     device_ip: str,
 ) -> dict[str, str]:
     normalized_device_ip = normalize_device_ip(device_ip)
-    data = {"device_ip": normalized_device_ip}
+    data = {"config_entry_id": entry.entry_id, "device_ip": normalized_device_ip}
     door = next(
         (
             item

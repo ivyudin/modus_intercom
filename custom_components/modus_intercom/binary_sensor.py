@@ -76,6 +76,7 @@ class ModusIncomingCallBinarySensor(BinarySensorEntity):
         device_ip: str,
     ) -> None:
         self._hass = hass
+        self._entry_id = entry_id
         self._device_ip = device_ip
         self._reset_timer: Callable[[], None] | None = None
         self._listeners: list[Callable[[], None]] = []
@@ -103,9 +104,15 @@ class ModusIncomingCallBinarySensor(BinarySensorEntity):
         self._cancel_reset_timer()
         await super().async_will_remove_from_hass()
 
+    def _is_own_event(self, event: Event) -> bool:
+        return (
+            event.data.get("config_entry_id") == self._entry_id
+            and normalize_device_ip(event.data.get("device_ip")) == self._device_ip
+        )
+
     @callback
     def _handle_incoming_call(self, event: Event) -> None:
-        if normalize_device_ip(event.data.get("device_ip")) != self._device_ip:
+        if not self._is_own_event(event):
             return
         self._attr_is_on = True
         self.async_write_ha_state()
@@ -116,7 +123,7 @@ class ModusIncomingCallBinarySensor(BinarySensorEntity):
 
     @callback
     def _handle_call_ended(self, event: Event) -> None:
-        if normalize_device_ip(event.data.get("device_ip")) != self._device_ip:
+        if not self._is_own_event(event):
             return
         self._reset_state(None)
 
