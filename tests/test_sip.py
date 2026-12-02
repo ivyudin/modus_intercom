@@ -1,39 +1,20 @@
-"""ModusSIPClient against a fake Asterisk over TCP.
+"""ModusSIPClient end-to-end against a fake Asterisk over TCP.
 
-Runs without Home Assistant: `python3 tests/test_sip.py` or `pytest tests/`.
+Runs without Home Assistant: `pytest tests/` or `python3 tests/test_sip.py`.
 """
 import asyncio
-import importlib
-import importlib.util
 import sys
-import types
-from pathlib import Path
 from typing import Any
 
-COMPONENT = Path(__file__).resolve().parent.parent / "custom_components" / "modus_intercom"
+from component_loader import load
 
-if importlib.util.find_spec("homeassistant") is None:
-    ha = types.ModuleType("homeassistant")
-    ha_const = types.ModuleType("homeassistant.const")
-
-    class Platform:
-        BUTTON = "button"
-        CAMERA = "camera"
-        BINARY_SENSOR = "binary_sensor"
-
-    setattr(ha_const, "Platform", Platform)
-    sys.modules["homeassistant"] = ha
-    sys.modules["homeassistant.const"] = ha_const
-
-# Load sip.py without executing the package __init__ (it needs full HA).
-pkg = types.ModuleType("modus_intercom_sip_test")
-pkg.__path__ = [str(COMPONENT)]
-sys.modules["modus_intercom_sip_test"] = pkg
-sip: Any = importlib.import_module("modus_intercom_sip_test.sip")
-sip.SIP_KEEPALIVE_INTERVAL = 0.3
-sip.SIP_MAX_CALL_DURATION = 1.0
-sip.SIP_RECONNECT_DELAY = 0.2
-sip.SIP_UNREGISTER_TIMEOUT = 1.0
+sip: Any = load("sip")
+FAST_TIMINGS = {
+    "SIP_KEEPALIVE_INTERVAL": 0.3,
+    "SIP_MAX_CALL_DURATION": 1.0,
+    "SIP_RECONNECT_DELAY": 0.2,
+    "SIP_UNREGISTER_TIMEOUT": 1.0,
+}
 
 OFFER = (
     "v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\ns=-\r\nc=IN IP4 10.0.0.1\r\nt=0 0\r\n"
@@ -240,9 +221,16 @@ async def auth_flow(mode, label):
 
 async def run_all() -> bool:
     FAILURES.clear()
-    await main_flow()
-    await auth_flow("always401", "wrong password stops after 2 attempts")
-    await auth_flow("forbidden", "403 raises SIPAuthenticationError")
+    saved = {name: getattr(sip, name) for name in FAST_TIMINGS}
+    for name, value in FAST_TIMINGS.items():
+        setattr(sip, name, value)
+    try:
+        await main_flow()
+        await auth_flow("always401", "wrong password stops after 2 attempts")
+        await auth_flow("forbidden", "403 raises SIPAuthenticationError")
+    finally:
+        for name, value in saved.items():
+            setattr(sip, name, value)
     return not FAILURES
 
 

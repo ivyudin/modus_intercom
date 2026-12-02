@@ -4,6 +4,9 @@ __pycache__/
 *.log
 secrets.*
 .env
+.venv/
+.mypy_cache/
+.pytest_cache/
 
 # Личные скрипты с живыми кредами — только в корне; tests/ коммитим.
 /test_*.py

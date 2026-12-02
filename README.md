@@ -4,6 +4,7 @@
 открытие двери, живое видео с камеры, уведомления о входящем звонке.
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
+[![CI](https://github.com/vanyayudin26/modus_intercom/actions/workflows/ci.yml/badge.svg)](https://github.com/vanyayudin26/modus_intercom/actions/workflows/ci.yml)
 
 ---
 
@@ -130,6 +131,30 @@ automation:
 - Один регион — **Омск** (`api.modus-omsk.ru`).
 - Нет refresh-токена → периодически требуется повторная авторизация.
 - Возможности ограничены тем, что отдаёт приватный API «Модуса».
+
+---
+
+## Разработка
+
+Тесты не требуют Home Assistant (для `homeassistant.const` подставляется
+заглушка) и не ходят в сеть: API проверяется против локального aiohttp-сервера,
+SIP — против фейкового Asterisk по TCP.
+
+```bash
+uv run --no-project --with pytest --with aiohttp pytest -q tests
+```
+
+Проверка типов с настоящим Home Assistant (как в CI):
+
+```bash
+uv venv --python 3.14
+uv pip install --only-binary lru-dict "homeassistant==2026.11.3" mypy pytest
+(cd custom_components && ../.venv/bin/mypy --strict -p modus_intercom)
+.venv/bin/mypy --check-untyped-defs tests
+```
+
+CI (`.github/workflows/ci.yml`) на каждый push и PR запускает тесты без HA,
+mypy и тесты с HA, а также hassfest и HACS-валидацию.
 
 ---
 
