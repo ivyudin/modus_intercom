@@ -18,7 +18,7 @@ jobs:
       - name: Compile
         run: uv run --no-project --python 3.13 python -m compileall -q custom_components tests
       - name: Pytest
-        run: uv run --no-project --python 3.13 --with pytest --with aiohttp pytest -q tests
+        run: uv run --no-project --python 3.13 --with pytest --with aiohttp --with pyyaml pytest -q tests
 
   typecheck:
     name: Mypy + tests (Home Assistant ${{ matrix.homeassistant }})

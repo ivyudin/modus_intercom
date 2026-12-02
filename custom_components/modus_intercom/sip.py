@@ -17,6 +17,7 @@ from .const import (
     SIP_MAX_CALL_DURATION,
     SIP_PORT,
     SIP_RECONNECT_DELAY,
+    SIP_RECONNECT_MAX_DELAY,
     SIP_REGISTER_EXPIRES,
     SIP_RESPONSE_TIMEOUT,
     SIP_UNREGISTER_TIMEOUT,
@@ -110,6 +111,7 @@ class ModusSIPClient:
         self._keepalive_deadline = 0.0
         self._expires = SIP_REGISTER_EXPIRES
         self._registered = False
+        self._registered_this_session = False
         self._auth: dict[str, str] | None = None
         self._auth_attempts = 0
         self._nonce_count = 0
@@ -125,7 +127,9 @@ class ModusSIPClient:
 
     async def async_run(self) -> None:
         """Run until stopped; raises SIPAuthenticationError on rejected credentials."""
+        failures = 0
         while not self._stop_event.is_set():
+            self._registered_this_session = False
             try:
                 await self._connect_and_run()
             except (asyncio.CancelledError, SIPAuthenticationError):
@@ -145,16 +149,20 @@ class ModusSIPClient:
                 await self._close_connection()
                 await self._end_all_calls()
 
-            if not self._stop_event.is_set():
-                _LOGGER.info(
-                    "Reconnecting Modus SIP in %s seconds", SIP_RECONNECT_DELAY
-                )
-                try:
-                    await asyncio.wait_for(
-                        self._stop_event.wait(), timeout=SIP_RECONNECT_DELAY
-                    )
-                except asyncio.TimeoutError:
-                    pass
+            if self._stop_event.is_set():
+                break
+            # A session that got registered was healthy: its first failure is
+            # likely a one-off (e.g. a lost REGISTER), so retry at once.
+            failures = 1 if self._registered_this_session else failures + 1
+            delay = reconnect_delay(failures)
+            if not delay:
+                _LOGGER.info("Reconnecting Modus SIP now")
+                continue
+            _LOGGER.info("Reconnecting Modus SIP in %s seconds", delay)
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
+            except asyncio.TimeoutError:
+                pass
 
     async def async_stop(self) -> None:
         self._stop_event.set()
@@ -304,6 +312,7 @@ class ModusSIPClient:
         if 200 <= status < 300:
             self._pending_register_cseq = None
             self._registered = True
+            self._registered_this_session = True
             self._expires = self._response_expires(message)
             self._refresh_deadline = (
                 asyncio.get_running_loop().time() + max(1.0, self._expires / 2)
@@ -424,8 +433,10 @@ class ModusSIPClient:
             if call.answered:
                 await self._send_bye(call)
             else:
+                # Not 603: a 6xx is a global failure and makes Asterisk
+                # cancel the parallel ring on the user's phone too.
                 await self._send_response(
-                    call.invite, 603, "Decline", to_tag=call.to_tag
+                    call.invite, 480, "Temporarily Unavailable", to_tag=call.to_tag
                 )
         except ConnectionError as err:
             _LOGGER.debug("Could not end Modus SIP call cleanly: %s", err)
@@ -771,6 +782,15 @@ class ModusSIPClient:
                 await writer.wait_closed()
             except Exception:
                 pass
+
+
+def reconnect_delay(failures: int) -> float:
+    """0 for the first failure, then SIP_RECONNECT_DELAY doubling up to the cap."""
+    if failures <= 1:
+        return 0
+    return float(
+        min(SIP_RECONNECT_DELAY * 2 ** (failures - 2), SIP_RECONNECT_MAX_DELAY)
+    )
 
 
 def normalize_device_ip(value: object) -> str:

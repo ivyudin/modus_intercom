@@ -1,0 +1,7 @@
+open_door:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: modus_intercom

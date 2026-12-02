@@ -1,6 +1,10 @@
 {
   "domain": "modus_intercom",
   "name": "Modus Intercom",
+  "categories": [
+    "security_safety.doorbells_intercoms",
+    "security_safety.cameras"
+  ],
   "codeowners": ["@vanyayudin26"],
   "config_flow": true,
   "dependencies": ["ffmpeg", "http"],

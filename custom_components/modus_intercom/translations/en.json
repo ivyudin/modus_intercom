@@ -52,6 +52,40 @@
       "camera": {
         "name": "Camera"
       }
+    },
+    "sensor": {
+      "last_call": {
+        "name": "Last call"
+      }
+    }
+  },
+  "services": {
+    "open_door": {
+      "name": "Open door",
+      "description": "Opens the door of a Modus intercom.",
+      "fields": {
+        "device_id": {
+          "name": "Door",
+          "description": "The Modus door (device) to open."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "session_expired": {
+      "message": "The Modus session has expired; sign in again."
+    },
+    "open_failed": {
+      "message": "Could not open the Modus door: {error}"
+    },
+    "open_refused": {
+      "message": "Modus refused to open the door."
+    },
+    "device_not_found": {
+      "message": "The selected device is not a Modus door."
+    },
+    "entry_not_loaded": {
+      "message": "The Modus account of this door is not loaded."
     }
   }
 }

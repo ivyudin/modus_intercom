@@ -26,6 +26,7 @@ def _stub_homeassistant() -> None:
         BUTTON = "button"
         CAMERA = "camera"
         BINARY_SENSOR = "binary_sensor"
+        SENSOR = "sensor"
 
     ha = types.ModuleType("homeassistant")
     ha_const = types.ModuleType("homeassistant.const")

@@ -9,7 +9,9 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.typing import ConfigType
 
 from .api import ModusAPI, ModusAuthError, ModusConnectionError
 from .const import (
@@ -26,9 +28,19 @@ from .const import (
     SIP_CREDENTIAL_RETRY_INTERVAL,
     SIP_TASK,
 )
+from .services import async_setup_services
 from .sip import ModusSIPClient, SIPAuthenticationError, normalize_device_ip
 
 _LOGGER = logging.getLogger(__name__)
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    # Services live at integration level so automations validate even while
+    # an entry is not loaded (e.g. waiting for re-login).
+    async_setup_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

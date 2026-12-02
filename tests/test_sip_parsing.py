@@ -147,3 +147,55 @@ def test_parse_cseq_and_status() -> None:
 def test_normalize_device_ip() -> None:
     assert sip.normalize_device_ip("  94.1.1.1:20530 ") == "94.1.1.1:20530"
     assert sip.normalize_device_ip(None) == ""
+
+
+class _FakeWriter:
+    def __init__(self) -> None:
+        self.data = bytearray()
+
+    def write(self, data: bytes) -> None:
+        self.data += data
+
+    async def drain(self) -> None:
+        return None
+
+    def is_closing(self) -> bool:
+        return False
+
+
+def test_reconnect_delay_is_immediate_then_exponential_with_cap() -> None:
+    delays = [sip.reconnect_delay(n) for n in range(1, 9)]
+    assert delays == [0, 30, 60, 120, 240, 300, 300, 300]
+
+
+def test_unanswered_call_is_ended_with_480_not_603() -> None:
+    ended: list[str] = []
+
+    async def run() -> bytes:
+        client = sip.ModusSIPClient(
+            "83.0.0.1", "160261", "s3cret", on_call_ended=ended.append
+        )
+        writer = _FakeWriter()
+        client._writer = writer
+        invite = sip._SIPMessage(
+            "INVITE sip:160261@10.0.0.2 SIP/2.0",
+            {
+                "via": ["SIP/2.0/TCP 83.0.0.1;branch=z9hG4bK1"],
+                "from": ["<sip:1@83.0.0.1>;tag=a"],
+                "to": ["<sip:160261@83.0.0.1>"],
+                "call-id": ["c1"],
+                "cseq": ["1 INVITE"],
+            },
+            b"",
+        )
+        client._active_calls["c1"] = sip._ActiveCall(
+            invite=invite, device_ip="94.1.1.1:20530", to_tag="t", deadline=0.0,
+            notified=True,
+        )
+        await client._end_call("c1")
+        return bytes(writer.data)
+
+    sent = asyncio.run(run()).decode()
+    assert sent.startswith("SIP/2.0 480 Temporarily Unavailable")
+    assert "To: <sip:160261@83.0.0.1>;tag=t" in sent
+    assert ended == ["94.1.1.1:20530"]

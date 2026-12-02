@@ -219,6 +219,36 @@ async def auth_flow(mode, label):
     server.close()
 
 
+async def reconnect_flow():
+    # A long base delay proves the first reconnect does not wait for it.
+    sip.SIP_RECONNECT_DELAY = 5.0
+    fake = FakeAsterisk()
+    server, port = await start(fake)
+    client = sip.ModusSIPClient("127.0.0.1", "100", "secret", port=port)
+    task = asyncio.create_task(client.async_run())
+    loop = asyncio.get_running_loop()
+    for _ in range(50):
+        if client.registered:
+            break
+        await asyncio.sleep(0.05)
+
+    assert fake.writer is not None
+    fake.writer.close()
+    dropped_at = loop.time()
+    for _ in range(40):
+        await asyncio.sleep(0.05)
+        if len(fake.registers) >= 4 and client.registered:
+            break
+    elapsed = loop.time() - dropped_at
+    ok(
+        f"first reconnect after a healthy session is immediate ({elapsed:.2f} s)",
+        len(fake.registers) >= 4 and client.registered and elapsed < 1.0,
+    )
+    await asyncio.wait_for(client.async_stop(), 3)
+    await asyncio.wait_for(task, 3)
+    server.close()
+
+
 async def run_all() -> bool:
     FAILURES.clear()
     saved = {name: getattr(sip, name) for name in FAST_TIMINGS}
@@ -228,6 +258,7 @@ async def run_all() -> bool:
         await main_flow()
         await auth_flow("always401", "wrong password stops after 2 attempts")
         await auth_flow("forbidden", "403 raises SIPAuthenticationError")
+        await reconnect_flow()
     finally:
         for name, value in saved.items():
             setattr(sip, name, value)
