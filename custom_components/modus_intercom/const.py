@@ -11,6 +11,7 @@ API: Final = "api"
 DOORS: Final = "doors"
 SIP_CLIENT: Final = "sip_client"
 SIP_TASK: Final = "sip_task"
+SIP_STATUS: Final = "sip_status"
 
 EVENT_INCOMING_CALL: Final = "modus_intercom_incoming_call"
 EVENT_CALL_ENDED: Final = "modus_intercom_call_ended"

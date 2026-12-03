@@ -224,7 +224,11 @@ async def reconnect_flow():
     sip.SIP_RECONNECT_DELAY = 5.0
     fake = FakeAsterisk()
     server, port = await start(fake)
-    client = sip.ModusSIPClient("127.0.0.1", "100", "secret", port=port)
+    states: list[tuple[str, str | None]] = []
+    client = sip.ModusSIPClient(
+        "127.0.0.1", "100", "secret", port=port,
+        on_state_change=lambda state, error: states.append((state, error)),
+    )
     task = asyncio.create_task(client.async_run())
     loop = asyncio.get_running_loop()
     for _ in range(50):
@@ -243,6 +247,15 @@ async def reconnect_flow():
     ok(
         f"first reconnect after a healthy session is immediate ({elapsed:.2f} s)",
         len(fake.registers) >= 4 and client.registered and elapsed < 1.0,
+    )
+    names = [state for state, _ in states]
+    ok(
+        f"state callback reports the reconnect cycle ({names})",
+        names == ["connecting", "registered", "reconnecting", "connecting", "registered"],
+    )
+    ok(
+        "reconnecting state carries the error",
+        any(state == "reconnecting" and error for state, error in states),
     )
     await asyncio.wait_for(client.async_stop(), 3)
     await asyncio.wait_for(task, 3)

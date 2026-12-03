@@ -56,6 +56,28 @@
     "sensor": {
       "last_call": {
         "name": "Последний звонок"
+      },
+      "sip_status": {
+        "name": "Состояние SIP",
+        "state": {
+          "waiting_profile": "Загрузка профиля",
+          "connecting": "Подключение",
+          "registered": "Зарегистрирован",
+          "reconnecting": "Переподключение",
+          "credentials_rejected": "Учётные данные отклонены",
+          "session_expired": "Сессия истекла"
+        },
+        "state_attributes": {
+          "last_registered_at": {
+            "name": "Последняя регистрация"
+          },
+          "last_error": {
+            "name": "Последняя ошибка"
+          },
+          "reconnects": {
+            "name": "Переподключений"
+          }
+        }
       }
     }
   },

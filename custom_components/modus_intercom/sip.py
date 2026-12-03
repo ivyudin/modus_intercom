@@ -22,6 +22,11 @@ from .const import (
     SIP_RESPONSE_TIMEOUT,
     SIP_UNREGISTER_TIMEOUT,
 )
+from .runtime_status import (
+    SIP_STATE_CONNECTING,
+    SIP_STATE_RECONNECTING,
+    SIP_STATE_REGISTERED,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,6 +47,7 @@ _HEADER_ALIASES = {
 _CREDENTIALS_REJECTED_STATUSES = frozenset({403, 404})
 
 CallCallback = Callable[[str], Awaitable[None] | None]
+StateCallback = Callable[[str, str | None], None]
 
 
 class SIPAuthenticationError(Exception):
@@ -87,6 +93,7 @@ class ModusSIPClient:
         port: int = SIP_PORT,
         on_incoming_call: CallCallback | None = None,
         on_call_ended: CallCallback | None = None,
+        on_state_change: StateCallback | None = None,
     ) -> None:
         self._sip_ip = sip_ip
         self._sip_login = sip_login
@@ -94,6 +101,7 @@ class ModusSIPClient:
         self._port = port
         self._on_incoming_call = on_incoming_call
         self._on_call_ended = on_call_ended
+        self._on_state_change = on_state_change
 
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -130,6 +138,8 @@ class ModusSIPClient:
         failures = 0
         while not self._stop_event.is_set():
             self._registered_this_session = False
+            self._notify_state(SIP_STATE_CONNECTING)
+            error: str | None = None
             try:
                 await self._connect_and_run()
             except (asyncio.CancelledError, SIPAuthenticationError):
@@ -140,9 +150,11 @@ class ModusSIPClient:
                 TimeoutError,
                 asyncio.IncompleteReadError,
             ) as err:
+                error = f"{type(err).__name__}: {err}"
                 if not self._stop_event.is_set():
                     _LOGGER.warning("Modus SIP connection ended: %s", err)
-            except Exception:
+            except Exception as err:
+                error = f"{type(err).__name__}: {err}"
                 if not self._stop_event.is_set():
                     _LOGGER.warning("Modus SIP session failed", exc_info=True)
             finally:
@@ -151,6 +163,7 @@ class ModusSIPClient:
 
             if self._stop_event.is_set():
                 break
+            self._notify_state(SIP_STATE_RECONNECTING, error or "Connection closed")
             # A session that got registered was healthy: its first failure is
             # likely a one-off (e.g. a lost REGISTER), so retry at once.
             failures = 1 if self._registered_this_session else failures + 1
@@ -313,6 +326,7 @@ class ModusSIPClient:
             self._pending_register_cseq = None
             self._registered = True
             self._registered_this_session = True
+            self._notify_state(SIP_STATE_REGISTERED)
             self._expires = self._response_expires(message)
             self._refresh_deadline = (
                 asyncio.get_running_loop().time() + max(1.0, self._expires / 2)
@@ -702,6 +716,14 @@ class ModusSIPClient:
             f"sip:{self._sip_login}@{self._format_host(self._local_host)}:"
             f"{self._local_port};transport=tcp"
         )
+
+    def _notify_state(self, state: str, error: str | None = None) -> None:
+        if self._on_state_change is None:
+            return
+        try:
+            self._on_state_change(state, error)
+        except Exception:
+            _LOGGER.warning("Modus SIP state callback failed", exc_info=True)
 
     @staticmethod
     async def _invoke_callback(

@@ -56,6 +56,28 @@
     "sensor": {
       "last_call": {
         "name": "Last call"
+      },
+      "sip_status": {
+        "name": "SIP status",
+        "state": {
+          "waiting_profile": "Loading profile",
+          "connecting": "Connecting",
+          "registered": "Registered",
+          "reconnecting": "Reconnecting",
+          "credentials_rejected": "Credentials rejected",
+          "session_expired": "Session expired"
+        },
+        "state_attributes": {
+          "last_registered_at": {
+            "name": "Last registered"
+          },
+          "last_error": {
+            "name": "Last error"
+          },
+          "reconnects": {
+            "name": "Reconnects"
+          }
+        }
       }
     }
   },

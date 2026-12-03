@@ -77,3 +77,10 @@ def test_services_and_fields_are_translated() -> None:
         for field in (spec or {}).get("fields", {}):
             _assert_present(f"services/{service}/fields/{field}/name")
             _assert_present(f"services/{service}/fields/{field}/description")
+
+
+def test_sip_status_states_are_translated() -> None:
+    from component_loader import load
+
+    for state in load("runtime_status").SIP_STATES:
+        _assert_present(f"entity/sensor/sip_status/state/{state}")
