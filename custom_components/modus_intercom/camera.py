@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from time import monotonic
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.config_entries import ConfigEntry
@@ -12,6 +13,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN, DOORS
 
 _LOGGER = logging.getLogger(__name__)
+
+# A dashboard polls snapshots every ~10 s per open view; each snapshot is a
+# separate ffmpeg run against the HEVC stream. Requests are serialised and a
+# result (including a failed attempt) is reused for this many seconds.
+SNAPSHOT_CACHE_SECONDS = 5.0
 
 
 async def async_setup_entry(
@@ -47,6 +53,9 @@ class ModusCamera(Camera):
     def __init__(self, entry_id: str, open_id: str, name: str, rtsp: str) -> None:
         super().__init__()
         self._rtsp = rtsp
+        self._snapshot_lock = asyncio.Lock()
+        self._snapshot: bytes | None = None
+        self._snapshot_at: float | None = None
         self._attr_unique_id = f"{entry_id}_{open_id}_camera"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, open_id)},
@@ -59,6 +68,17 @@ class ModusCamera(Camera):
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
+        async with self._snapshot_lock:
+            if (
+                self._snapshot_at is not None
+                and monotonic() - self._snapshot_at < SNAPSHOT_CACHE_SECONDS
+            ):
+                return self._snapshot
+            self._snapshot = await self._capture_snapshot()
+            self._snapshot_at = monotonic()
+            return self._snapshot
+
+    async def _capture_snapshot(self) -> bytes | None:
         process = None
         try:
             process = await asyncio.create_subprocess_exec(

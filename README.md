@@ -194,7 +194,7 @@ uv run --no-project --with pytest --with aiohttp --with pyyaml pytest -q tests
 
 ```bash
 uv venv --python 3.14
-uv pip install --only-binary lru-dict "homeassistant==2026.11.3" mypy pytest
+uv pip install --only-binary lru-dict "homeassistant==2026.11.3" mypy pytest numpy PyTurboJPEG
 (cd custom_components && ../.venv/bin/mypy --strict -p modus_intercom)
 .venv/bin/mypy --check-untyped-defs tests
 ```

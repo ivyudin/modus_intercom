@@ -33,7 +33,7 @@ jobs:
       - name: Install
         run: |
           uv venv --python 3.14
-          uv pip install --only-binary lru-dict "homeassistant==${{ matrix.homeassistant }}" mypy pytest
+          uv pip install --only-binary lru-dict "homeassistant==${{ matrix.homeassistant }}" mypy pytest numpy PyTurboJPEG
       - name: Mypy (strict) — integration
         working-directory: custom_components
         run: ../.venv/bin/mypy --strict -p modus_intercom
