@@ -202,6 +202,19 @@ uv pip install --only-binary lru-dict "homeassistant==2026.11.3" mypy pytest num
 CI (`.github/workflows/ci.yml`) на каждый push и PR запускает тесты без HA,
 mypy и тесты с HA, а также hassfest и HACS-валидацию.
 
+Релиз: поднять `version` в `manifest.json`, закоммитить и запушить
+аннотированный тег. Первая строка сообщения тега станет заголовком релиза,
+остальное (Markdown) — описанием. `--cleanup=whitespace` обязателен, иначе
+git удалит строки-заголовки `## ...` как комментарии.
+
+```bash
+git tag -a --cleanup=whitespace v1.2.0 -F notes.md
+git push origin v1.2.0
+```
+
+`.github/workflows/release.yml` проверит, что тег совпадает с версией
+в манифесте, и создаст GitHub Release.
+
 ---
 
 ## Благодарности

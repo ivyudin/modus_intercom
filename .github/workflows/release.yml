@@ -1,0 +1,59 @@
+name: Release
+
+# Push an annotated tag vX.Y.Z whose version matches manifest.json:
+# the first line of the tag message becomes the release title, the rest
+# (Markdown) becomes the release notes. Create the tag with
+#   git tag -a --cleanup=whitespace vX.Y.Z -F notes.md
+# otherwise git strips Markdown headings ("## ...") as comment lines.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fetch the annotated tag object
+        # checkout leaves only the commit; the tag message is needed for notes
+        run: git fetch --force origin "+refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+
+      - name: Check tag against manifest version and prepare notes
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version=$(python3 -c 'import json; print(json.load(open("custom_components/modus_intercom/manifest.json"))["version"])')
+          if [ "$tag" != "v$version" ]; then
+            echo "::error::Tag $tag does not match manifest.json version $version (expected v$version)"
+            exit 1
+          fi
+          if [ "$(git cat-file -t "$tag")" != "tag" ]; then
+            echo "::error::$tag is a lightweight tag; use an annotated tag (git tag -a) with the release notes as its message"
+            exit 1
+          fi
+          title=$(git tag -l --format='%(contents:subject)' "$tag")
+          git tag -l --format='%(contents:body)' "$tag" > "$RUNNER_TEMP/notes.md"
+          if [ -z "$title" ] || ! grep -q "[^[:space:]]" "$RUNNER_TEMP/notes.md"; then
+            echo "::error::Tag message must have a title line and release notes"
+            exit 1
+          fi
+          echo "TITLE=$title" >> "$GITHUB_ENV"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists, nothing to do"
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md"
