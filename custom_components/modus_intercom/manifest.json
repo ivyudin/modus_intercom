@@ -5,11 +5,11 @@
     "security_safety.doorbells_intercoms",
     "security_safety.cameras"
   ],
-  "codeowners": ["@vanyayudin26"],
+  "codeowners": ["@ivyudin"],
   "config_flow": true,
   "dependencies": ["ffmpeg", "http"],
-  "documentation": "https://github.com/vanyayudin26/modus_intercom",
+  "documentation": "https://github.com/ivyudin/modus_intercom",
   "iot_class": "cloud_push",
-  "issue_tracker": "https://github.com/vanyayudin26/modus_intercom/issues",
+  "issue_tracker": "https://github.com/ivyudin/modus_intercom/issues",
   "version": "1.1.0"
 }

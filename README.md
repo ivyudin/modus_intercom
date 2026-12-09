@@ -4,7 +4,7 @@
 открытие двери, живое видео с камеры, уведомления о входящем звонке.
 
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
-[![CI](https://github.com/vanyayudin26/modus_intercom/actions/workflows/ci.yml/badge.svg)](https://github.com/vanyayudin26/modus_intercom/actions/workflows/ci.yml)
+[![CI](https://github.com/ivyudin/modus_intercom/actions/workflows/ci.yml/badge.svg)](https://github.com/ivyudin/modus_intercom/actions/workflows/ci.yml)
 
 ---
 
@@ -62,7 +62,7 @@ API и SIP-протокола** мобильного приложения «Мо
 ### Через HACS (рекомендуется)
 
 1. HACS → ⋮ (меню в правом верхнем углу) → **Custom repositories**.
-2. Добавьте репозиторий `https://github.com/vanyayudin26/modus_intercom`,
+2. Добавьте репозиторий `https://github.com/ivyudin/modus_intercom`,
    категория **Integration**.
 3. Найдите **Modus Intercom** в списке и установите.
 4. Перезапустите Home Assistant.
